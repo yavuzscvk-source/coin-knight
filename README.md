@@ -2,4 +2,4 @@
 
 The compiled game, for the web host. Made by `Tools/web_app.py` in TinkerEngine; do not edit here.
 
-Version: develop cffb142 (smooth edges, shiny surfaces, sea with foam).
+Version: develop 1d62bbc (grass in the wind).
