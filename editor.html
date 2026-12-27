@@ -1,0 +1,442 @@
+<!doctype html>
+<!-- Builds levels for World3D with fingers and plays them in the game beside it
+     (index.html). It writes the lines of LevelFile.cpp, which also judges them:
+     no rule of the game is repeated here. ADR-064. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Level editor</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="icon" href="icon.png">
+<link rel="apple-touch-icon" href="icon.png">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #2f7fb8; }
+  body { display: flex; flex-direction: column; font: 600 15px system-ui, sans-serif; color: #fff; touch-action: none;
+         user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+  #middle { flex: 1; min-height: 0; position: relative; }
+  #map { width: 100%; height: 100%; display: block; touch-action: none; }
+  #edit { position: absolute; left: 0; right: 0; bottom: 0; background: #10243cd0; } /* over the map, which stays where it is */
+  .bar { display: flex; gap: 6px; padding: 6px max(8px, env(safe-area-inset-right)) 6px max(8px, env(safe-area-inset-left));
+         background: #10243c; overflow-x: auto; touch-action: pan-x; flex: none; align-items: center; }
+  #top { padding-top: max(6px, env(safe-area-inset-top)); }
+  #things { padding-bottom: max(8px, env(safe-area-inset-bottom)); }
+  button { flex: none; min-width: 44px; min-height: 44px; border: 0; border-radius: 10px; padding: 0 10px; background: #2c4a6e; color: #fff; font: inherit; }
+  button:disabled { opacity: .35; }
+  #play { background: #3fa34d; }
+  #things button { padding: 2px 8px; font-size: 12px; line-height: 1.25; }
+  #things b { display: block; font-size: 20px; }
+  #name { flex: 1 0 110px; min-width: 0; height: 40px; border: 0; border-radius: 10px; padding: 0 10px; font: 600 16px system-ui; background: #e8f0f8; color: #10243c; }
+  .step { display: flex; align-items: center; gap: 4px; background: #1c3552; border-radius: 10px; padding: 0 2px 0 8px; flex: none; }
+  #tell { position: fixed; left: 50%; top: 30%; transform: translateX(-50%); width: max-content; max-width: 84%; padding: 12px 16px; border-radius: 12px; background: #10243cf0; text-align: center; }
+  #game { position: fixed; inset: 0; z-index: 2; background: #101418; }
+  #game iframe { width: 100%; height: 100%; border: 0; }
+  #back { position: absolute; top: calc(env(safe-area-inset-top) + 96px); left: calc(env(safe-area-inset-left) + 12px); background: #10243cc0; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="bar" id="top"><button id="play"></button><button id="undo">↶</button><input id="name" maxlength="24" autocomplete="off"><button id="night"></button><button id="share"></button><button id="new"></button></div>
+<div id="middle"><canvas id="map"></canvas><div class="bar" id="edit" hidden></div></div>
+<div class="bar" id="things"></div>
+<div id="tell" hidden></div>
+<div id="game" hidden><button id="back"></button></div>
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const turkish = navigator.language.startsWith('tr');
+const say = (english, other) => turkish ? other : english;
+document.documentElement.lang = turkish ? 'tr' : 'en';
+
+// --- The level ---------------------------------------------------------------
+// Things stand on the highest block under them, `up` above it, so they follow
+// when it is moved. x is to the right, z towards the player, as in the game.
+
+const HOUSES = { // size in the file, usual scale
+  building_home_A_red: [0.80, 0.93, 0.86, 4.5], building_home_B_blue: [0.88, 1.28, 1.10, 4.0], building_church_red: [1.02, 1.65, 1.16, 4.5],
+  building_windmill_red: [0.90, 1.30, 0.76, 4.5], building_well_blue: [0.65, 0.83, 0.76, 3.0], barrel: [0.20, 0.21, 0.20, 4.5],
+  tent: [0.52, 0.52, 0.52, 4.5], resource_lumber: [0.68, 0.21, 0.33, 3.0], wheelbarrow: [0.24, 0.19, 0.50, 4.5] };
+const COLORS = { grass: [98, 178, 62], sand: [232, 205, 148], stone: [165, 170, 178], wood: [160, 105, 62] };
+const block = (surface, w, d, top, h, more) => ({ kind: 'block', surface, w, d, top, h, up: 0, ...more });
+const house = (model) => ({ kind: 'prop', model, scale: HOUSES[model][3], turn: 0, up: 0 });
+const THINGS = [
+  ['🟩', 'Island', 'Ada', () => block('grass', 12, 12, 0, 2, { beach: true })],
+  ['⛰️', 'Hill', 'Tepe', () => block('grass', 6, 6, 1, 3)],
+  ['⬜', 'Stone', 'Taş', () => block('stone', 2.5, 2.5, 1, 1)],
+  ['🟫', 'Bridge', 'Köprü', () => block('wood', 3, 6, 0.1, 0.5)],
+  ['🛶', 'Ferry', 'Sal', () => block('wood', 4, 4, 0.1, 0.4, { to: [6, 0, 0], seconds: 6 })],
+  ['🪙', 'Coin', 'Altın', () => ({ kind: 'coin', up: 0.8 })],
+  ['🌳', 'Tree', 'Ağaç', () => ({ kind: 'tree', height: 4.6, up: 0 })],
+  ['🪨', 'Rock', 'Kaya', () => ({ kind: 'rock', size: [1, 0.7, 0.9], up: 0 })],
+  ['🏠', 'House', 'Ev', () => house('building_home_A_red')],
+  ['🏡', 'Tall house', 'Yüksek ev', () => house('building_home_B_blue')],
+  ['⛪', 'Church', 'Kilise', () => house('building_church_red')],
+  ['🎡', 'Mill', 'Değirmen', () => house('building_windmill_red')],
+  ['🪣', 'Well', 'Kuyu', () => house('building_well_blue')],
+  ['🛢️', 'Barrel', 'Fıçı', () => house('barrel')],
+  ['⛺', 'Tent', 'Çadır', () => house('tent')],
+  ['🏮', 'Lantern', 'Fener', () => ({ kind: 'lamp', up: 0 })],
+  ['💀', 'Skeleton', 'İskelet', () => ({ kind: 'slime', to: [4, 0, 0], up: 0 })],
+  ['👹', 'Warrior', 'Savaşçı', () => ({ kind: 'hunter', radius: 4, up: 0 })],
+  ['🚩', 'Flag', 'Bayrak', () => ({ kind: 'flag', up: 0 })],
+];
+const ICONS = { coin: '🪙', tree: '🌳', rock: '🪨', lamp: '🏮', slime: '💀', hunter: '👹', flag: '🚩', spawn: '🧍',
+  building_home_A_red: '🏠', building_home_B_blue: '🏡', building_church_red: '⛪', building_windmill_red: '🎡', building_well_blue: '🪣', barrel: '🛢️', tent: '⛺', resource_lumber: '🪵', wheelbarrow: '🛒' };
+
+const fresh = () => ({ name: say('My level', 'Benim bölümüm'), night: false, things: [
+  { ...block('grass', 16, 14, 0, 2, { beach: true }), x: 0, z: 0 },
+  { kind: 'spawn', x: 0, z: 5, up: 0 }, { kind: 'tree', x: -5, z: -3, height: 4.6, up: 0 },
+  { kind: 'coin', x: 0, z: 0, up: 0.8 }, { kind: 'coin', x: 4, z: -3, up: 0.8 }] });
+
+const isBlock = (t) => t.kind === 'block';
+const covers = (b, x, z) => Math.abs(x - b.x) <= b.w / 2 && Math.abs(z - b.z) <= b.d / 2;
+const ground = (things, x, z) => Math.max(-Infinity, ...things.filter((b) => isBlock(b) && !b.to && covers(b, x, z)).map((b) => b.top));
+const heightAt = (things, x, z) => { const y = ground(things, x, z); return y === -Infinity ? 0 : y; };
+const number = (v) => String(+v.toFixed(3));
+
+function write(level) {
+  const lines = [`name ${level.name.replace(/[#\s]+/g, ' ').trim() || 'My level'}`, 'water -0.75'];
+  if (level.night) lines.push('night');
+  const line = (...words) => lines.push(words.map((w) => typeof w === 'number' ? number(w) : w).join(' '));
+  for (const t of level.things) {
+    const y = isBlock(t) ? t.top : heightAt(level.things, t.x, t.z) + t.up;
+    if (isBlock(t)) {
+      const all = [t.surface, t.x, t.top, t.z, t.w, t.h, t.d];
+      if (t.to) line('mover', ...all, ...t.to, t.seconds);
+      else line('block', ...all);
+      if (t.beach) line('block', 'sand', t.x, t.top - 0.35, t.z, t.w + 4, t.h, t.d + 4);
+    } else if (t.kind === 'tree') line('tree', t.x, y, t.z, t.height);
+    else if (t.kind === 'rock') line('rock', t.x, y, t.z, ...t.size);
+    else if (t.kind === 'prop') line('prop', t.model, t.x, y, t.z, ...HOUSES[t.model].slice(0, 3), t.scale, t.turn);
+    else if (t.kind === 'slime') line('slime', t.x, y, t.z, t.x + t.to[0], y, t.z + t.to[2]);
+    else if (t.kind === 'hunter') line('hunter', t.x, y, t.z, t.radius);
+    else line(t.kind, t.x, y, t.z);
+  }
+  return lines.join('\n') + '\n';
+}
+
+// Only what write() makes and the game's own levels hold; undefined if it is something else.
+function read(text) {
+  const level = { name: '', night: false, things: [] };
+  for (const raw of text.split('\n')) {
+    const [what, ...words] = raw.split('#')[0].trim().split(/\s+/);
+    if (!what || what === 'water') continue;
+    if (what === 'name' || what === 'name-tr') { if (what === 'name' || turkish) level.name = words.join(' ').slice(0, 24); continue; }
+    if (what === 'night') { level.night = true; continue; }
+    const word = ['block', 'mover', 'prop'].includes(what) ? words.shift() : '';
+    const n = words.map(Number);
+    if (n.length < 3 || !n.every((v) => Number.isFinite(v) && Math.abs(v) < 1000)) return undefined;
+    const [x, y, z] = n;
+    if (what === 'block' || what === 'mover') {
+      if (!COLORS[word] || n.length !== (what === 'block' ? 6 : 10)) return undefined;
+      const before = level.things.at(-1);
+      const [, , , w, h, d] = n;
+      const near = (a, b) => Math.abs(a - b) < 1e-3;
+      if (word === 'sand' && what === 'block' && before?.surface === 'grass' && near(before.x, x) && near(before.z, z) && near(before.w + 4, w) && near(before.d + 4, d) && near(before.top - 0.35, y)) before.beach = true;
+      else level.things.push({ ...block(word, w, d, y, h, what === 'mover' ? { to: n.slice(6, 9), seconds: n[9] } : {}), x, z });
+    } else if (what === 'tree') level.things.push({ kind: what, x, y, z, height: n[3] });
+    else if (what === 'rock') level.things.push({ kind: what, x, y, z, size: n.slice(3, 6) });
+    else if (what === 'prop' && HOUSES[word]) level.things.push({ kind: what, model: word, x, y, z, scale: n[6], turn: n[7] });
+    else if (what === 'slime') level.things.push({ kind: what, x, y, z, to: [n[3] - x, 0, n[5] - z] });
+    else if (what === 'hunter') level.things.push({ kind: what, x, y, z, radius: n[3] });
+    else if (['coin', 'flag', 'lamp', 'spawn'].includes(what)) level.things.push({ kind: what, x, y, z });
+    else return undefined;
+  }
+  for (const t of level.things) if (!isBlock(t)) { t.up = t.y - heightAt(level.things, t.x, t.z); delete t.y; }
+  return level.things.some((t) => t.kind === 'spawn') ? level : undefined;
+}
+
+// --- Keeping it, and going back -----------------------------------------------
+
+const KEPT = 'TinkerEngine/World3D/editor';
+let level, selected = -1, before = [];
+const load = (text) => { try { return read(text ?? ''); } catch { return undefined; } };
+const fromLink = () => load(new URLSearchParams(location.hash.slice(1)).get('level') ?? '');
+let kept = null;
+try { kept = localStorage.getItem(KEPT); } catch { /* private browsing */ }
+level = load(kept) ?? fresh();
+const linked = fromLink();
+if (linked) { if (kept) before.push(JSON.stringify(level)); level = linked; }
+if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+
+const remember = () => { before.push(JSON.stringify(level)); if (before.length > 60) before.shift(); };
+function changed() {
+  try { localStorage.setItem(KEPT, write(level)); } catch { /* not kept then */ }
+  show();
+}
+const change = (how) => { remember(); how(); changed(); };
+
+// --- The map --------------------------------------------------------------------
+
+const map = $('map'), paint = map.getContext('2d');
+const view = { x: 0, z: 0, scale: 18 }; // the middle, and pixels for a unit
+const toScreen = (x, z) => [map.clientWidth / 2 + (x - view.x) * view.scale, map.clientHeight / 2 + (z - view.z) * view.scale];
+const toWorld = (px, py) => [view.x + (px - map.clientWidth / 2) / view.scale, view.z + (py - map.clientHeight / 2) / view.scale];
+const snap = (v) => Math.round(v * 2) / 2;
+const span = (t) => { // how wide and deep it is on the map
+  if (isBlock(t)) return [t.w, t.d];
+  if (t.kind !== 'prop') return [1.4, 1.4];
+  const [w, , d] = HOUSES[t.model];
+  return t.turn % 2 ? [d * t.scale, w * t.scale] : [w * t.scale, d * t.scale];
+};
+const handles = (t) => { // what else of the selected thing can be moved
+  if (!t) return [];
+  const all = [];
+  if (isBlock(t)) all.push({ at: [t.x + t.w / 2, t.z + t.d / 2], sign: '⤡', move: (x, z) => {
+    const left = t.x - t.w / 2, back = t.z - t.d / 2;
+    t.w = Math.max(1, snap(x - left)); t.d = Math.max(1, snap(z - back));
+    t.x = left + t.w / 2; t.z = back + t.d / 2; } });
+  if (t.to) all.push({ at: [t.x + t.to[0], t.z + t.to[2]], sign: '🏁', move: (x, z) => {
+    const to = [snap(x - t.x), snap(z - t.z)];
+    if (Math.hypot(...to) >= 1) [t.to[0], t.to[2]] = to; } });
+  return all;
+};
+
+function draw() {
+  const density = Math.min(devicePixelRatio || 1, 2), wide = map.clientWidth, high = map.clientHeight;
+  if (map.width !== Math.round(wide * density) || map.height !== Math.round(high * density)) { map.width = Math.round(wide * density); map.height = Math.round(high * density); }
+  paint.setTransform(density, 0, 0, density, 0, 0);
+  paint.fillStyle = level.night ? '#16305a' : '#3f97cf';
+  paint.fillRect(0, 0, wide, high);
+  const box = (x, z, w, d, color) => { const [px, py] = toScreen(x - w / 2, z - d / 2); paint.fillStyle = color; paint.fillRect(px, py, w * view.scale, d * view.scale); return [px, py, w * view.scale, d * view.scale]; };
+  const text = (s, px, py, size, color = '#fff') => { paint.font = `600 ${size}px system-ui`; paint.fillStyle = color; paint.fillText(s, px, py); };
+  paint.textAlign = 'center';
+  paint.textBaseline = 'middle';
+  const blocks = level.things.filter(isBlock);
+  for (const b of blocks) if (b.beach) box(b.x, b.z, b.w + 4, b.d + 4, 'rgb(232,205,148)');
+  for (const b of blocks.toSorted((a, c) => a.top - c.top)) {
+    const light = Math.min(1.35, Math.max(0.7, 0.9 + b.top * 0.08)) * (level.night ? 0.6 : 1);
+    const [px, py, w, d] = box(b.x, b.z, b.w, b.d, `rgb(${COLORS[b.surface].map((c) => Math.min(255, c * light)).join()})`);
+    paint.strokeStyle = '#0005';
+    paint.lineWidth = 1;
+    paint.strokeRect(px, py, w, d);
+    if (b.top !== 0 && w > 26) text(number(b.top), px + 13, py + 9, 11, '#000a');
+  }
+  for (const t of level.things) {
+    const [px, py] = toScreen(t.x, t.z);
+    if (t.to) {
+      const [qx, qy] = toScreen(t.x + t.to[0], t.z + t.to[2]);
+      paint.strokeStyle = '#fffc'; paint.lineWidth = 2; paint.setLineDash([5, 5]);
+      paint.beginPath(); paint.moveTo(px, py); paint.lineTo(qx, qy); paint.stroke(); paint.setLineDash([]);
+    }
+    if (isBlock(t)) continue;
+    if (t.kind === 'hunter') { paint.beginPath(); paint.arc(px, py, t.radius * view.scale, 0, 7); paint.fillStyle = '#ff403040'; paint.fill(); }
+    let size = Math.max(15, 1.3 * view.scale);
+    if (t.kind === 'prop') {
+      const [w, d] = span(t);
+      box(t.x, t.z, w, d, '#b0483cb0');
+      const [fx, fz] = [[0, 1], [1, 0], [0, -1], [-1, 0]][t.turn]; // its door
+      const [dx, dy] = toScreen(t.x + fx * w / 2, t.z + fz * d / 2);
+      paint.beginPath(); paint.arc(dx, dy, 4, 0, 7); paint.fillStyle = '#ffd84c'; paint.fill();
+      size = Math.max(15, Math.min(w, d) * view.scale * 0.6);
+    }
+    if (t.kind === 'tree') size *= t.height / 3;
+    text(ICONS[t.model ?? t.kind], px, py, size, '#000');
+  }
+  const t = level.things[selected];
+  if (!t) return;
+  const [w, d] = span(t), [px, py] = toScreen(t.x - w / 2, t.z - d / 2);
+  paint.strokeStyle = '#ffd84c'; paint.lineWidth = 3;
+  paint.strokeRect(px, py, w * view.scale, d * view.scale);
+  for (const handle of handles(t)) {
+    const [hx, hy] = toScreen(...handle.at);
+    paint.beginPath(); paint.arc(hx, hy, 15, 0, 7); paint.fillStyle = '#10243cd0'; paint.fill();
+    text(handle.sign, hx, hy, 16);
+  }
+}
+
+// What is under a finger: the nearest thing, or else the highest block.
+function find(px, py) {
+  let best = -1, nearest = 26;
+  level.things.forEach((t, i) => {
+    if (isBlock(t)) return;
+    const [tx, ty] = toScreen(t.x, t.z), [w, d] = t.kind === 'prop' ? span(t) : [0, 0];
+    const away = Math.hypot(Math.max(Math.abs(px - tx) - w * view.scale / 2, 0), Math.max(Math.abs(py - ty) - d * view.scale / 2, 0));
+    if (away < nearest) [best, nearest] = [i, away];
+  });
+  if (best >= 0) return best;
+  const [x, z] = toWorld(px, py);
+  let top = -Infinity;
+  level.things.forEach((t, i) => { if (isBlock(t) && covers(t, x, z) && t.top >= top) [best, top] = [i, t.top]; });
+  return best;
+}
+
+// One finger: moves what is selected, or a thing at once, or else the map. Two fingers: zoom.
+const fingers = new Map();
+let drag = null, added = false; // added: the selected thing is new and was not moved yet
+const place = (event) => { const r = map.getBoundingClientRect(); return [event.clientX - r.left, event.clientY - r.top]; };
+map.addEventListener('pointerdown', (event) => {
+  $('name').blur();
+  map.setPointerCapture(event.pointerId);
+  const at = place(event);
+  fingers.set(event.pointerId, at);
+  if (fingers.size > 1) { drag = null; return; }
+  const from = (x, z) => { const [px, py] = toScreen(x, z); return Math.hypot(at[0] - px, at[1] - py); };
+  // Small things are moved by their middle, although a handle is near.
+  const own = level.things[selected], grip = handles(own).find((handle) => from(...handle.at) < Math.min(26, from(own.x, own.z)));
+  // A new thing is moved first, whatever lies there too.
+  const [newWide, newDeep] = added && own ? span(own) : [0, 0], [wx, wz] = toWorld(...at);
+  const onNew = added && own && Math.abs(wx - own.x) * 2 <= Math.max(newWide, 44 / view.scale) && Math.abs(wz - own.z) * 2 <= Math.max(newDeep, 44 / view.scale);
+  const hit = onNew ? selected : find(...at), t = level.things[hit];
+  added = false;
+  drag = { start: at, moved: false, hit, from: [view.x, view.z] };
+  if (grip) drag.move = grip.move;
+  else if (t && (hit === selected || !isBlock(t))) {
+    const [x, z] = toWorld(...at), away = [t.x - x, t.z - z];
+    drag.move = (nx, nz) => { t.x = snap(nx + away[0]); t.z = snap(nz + away[1]); };
+    drag.select = hit;
+  }
+});
+map.addEventListener('pointermove', (event) => {
+  if (!fingers.has(event.pointerId)) return;
+  const at = place(event), old = [...fingers.values()];
+  fingers.set(event.pointerId, at);
+  const now = [...fingers.values()];
+  if (now.length === 2) {
+    const middle = (p) => [(p[0][0] + p[1][0]) / 2, (p[0][1] + p[1][1]) / 2], apart = (p) => Math.hypot(p[0][0] - p[1][0], p[0][1] - p[1][1]);
+    const held = toWorld(...middle(old));
+    view.scale = Math.min(60, Math.max(4, view.scale * apart(now) / Math.max(apart(old), 1)));
+    const there = toWorld(...middle(now));
+    view.x += held[0] - there[0]; view.z += held[1] - there[1];
+    return draw();
+  }
+  if (!drag) return;
+  if (!drag.moved && Math.hypot(at[0] - drag.start[0], at[1] - drag.start[1]) < 7) return;
+  if (!drag.moved && drag.move) { remember(); if (drag.select !== undefined && drag.select !== selected) { selected = drag.select; show(); } }
+  drag.moved = true;
+  if (drag.move) drag.move(...toWorld(...at));
+  else { view.x = drag.from[0] - (at[0] - drag.start[0]) / view.scale; view.z = drag.from[1] - (at[1] - drag.start[1]) / view.scale; }
+  draw();
+});
+const lift = (event) => {
+  if (!fingers.delete(event.pointerId) || !drag) return;
+  if (!drag.moved && event.type === 'pointerup') { selected = drag.hit; show(); }
+  else if (drag.move && drag.moved) changed();
+  drag = null;
+};
+map.addEventListener('pointerup', lift);
+map.addEventListener('pointercancel', lift);
+map.addEventListener('wheel', (event) => { view.scale = Math.min(60, Math.max(4, view.scale * Math.exp(-event.deltaY / 500))); draw(); }, { passive: true });
+document.addEventListener('gesturestart', (event) => event.preventDefault());
+
+// --- Buttons ---------------------------------------------------------------------
+
+function button(text, act, disabled = false) {
+  const b = document.createElement('button');
+  b.textContent = text;
+  b.disabled = disabled;
+  b.onclick = act;
+  return b;
+}
+function step(name, value, by, low, high, set) {
+  const row = document.createElement('div');
+  row.className = 'step';
+  const add = (d) => button(d < 0 ? '−' : '+', () => change(() => set(Math.min(high, Math.max(low, +(value + d).toFixed(2))))), d < 0 ? value <= low : value >= high);
+  row.append(`${name} ${number(value)}`, add(-by), add(by));
+  return row;
+}
+function show() {
+  const t = level.things[selected], bar = $('edit');
+  bar.hidden = !t;
+  bar.replaceChildren();
+  if (t) {
+    if (t.kind !== 'spawn') {
+      bar.append(button('🗑️', () => change(() => { level.things.splice(selected, 1); selected = -1; })));
+      bar.append(button('⧉', () => change(() => { level.things.push({ ...structuredClone(t), x: t.x + 1.5, z: t.z + 1.5 }); selected = level.things.length - 1; })));
+    }
+    if (isBlock(t)) {
+      const rises = t.surface === 'grass' || t.surface === 'sand'; // out of the water
+      bar.append(step(say('Height', 'Yükseklik'), t.top, 0.5, -0.4, 20, (v) => { t.top = v; if (rises) t.h = Math.max(1, v + 2); if (v !== 0) t.beach = false; }));
+      bar.append(step(say('Width', 'En'), t.w, 1, 1, 80, (v) => { t.w = v; }), step(say('Depth', 'Boy'), t.d, 1, 1, 80, (v) => { t.d = v; }));
+      if (t.surface === 'grass') bar.append(button(`🏖️ ${t.beach ? '✓' : '–'}`, () => change(() => { t.beach = !t.beach; }), t.top !== 0));
+      if (t.to) bar.append(step(say('Rises', 'Yükselir'), t.to[1], 1, -10, 10, (v) => { t.to[1] = v; }), step(say('Seconds', 'Saniye'), t.seconds, 1, 2, 20, (v) => { t.seconds = v; }));
+    }
+    if (t.kind === 'coin') bar.append(step(say('Above ground', 'Yerden'), t.up, 0.5, 0.3, 6.3, (v) => { t.up = v; }));
+    if (t.kind === 'tree') bar.append(step(say('Height', 'Boy'), t.height, 0.4, 2.2, 8.2, (v) => { t.height = v; }));
+    if (t.kind === 'rock') bar.append(step(say('Size', 'Büyüklük'), t.size[0], 0.25, 0.5, 3, (v) => { t.size = [v, v * 0.7, v * 0.9]; }));
+    if (t.kind === 'prop') bar.append(button('⟲', () => change(() => { t.turn = (t.turn + 1) % 4; })), step(say('Size', 'Büyüklük'), t.scale, 0.5, 2, 9, (v) => { t.scale = v; }));
+    if (t.kind === 'hunter') bar.append(step(say('Sees', 'Görür'), t.radius, 0.5, 2, 12, (v) => { t.radius = v; }));
+  }
+  $('undo').disabled = before.length === 0;
+  $('night').textContent = level.night ? '🌙' : '☀️';
+  if ($('name').value !== level.name) $('name').value = level.name;
+  draw();
+}
+
+let telling = 0;
+function tell(text) {
+  $('tell').textContent = text;
+  $('tell').hidden = false;
+  clearTimeout(telling);
+  telling = setTimeout(() => { $('tell').hidden = true; }, 8000);
+}
+
+for (const [icon, english, other, make] of THINGS) {
+  const b = button('', () => change(() => {
+    const x = snap(view.x), z = snap(view.z), thing = { ...make(), x, z };
+    // On top of what is there, so that a new hill or stone can be seen.
+    if (isBlock(thing) && !thing.beach && !thing.to && thing.surface !== 'wood') { thing.top += heightAt(level.things, x, z); if (thing.surface === 'grass') thing.h = thing.top + 2; }
+    level.things.push(thing);
+    selected = level.things.length - 1;
+    added = true;
+  }));
+  const big = document.createElement('b');
+  big.textContent = icon;
+  b.append(big, say(english, other));
+  $('things').append(b);
+}
+$('undo').onclick = () => { if (before.length === 0) return; level = JSON.parse(before.pop()); selected = -1; changed(); };
+$('night').onclick = () => change(() => { level.night = !level.night; });
+$('name').onchange = () => change(() => { level.name = $('name').value; });
+$('name').onkeydown = (event) => { if (event.key === 'Enter') $('name').blur(); };
+$('new').textContent = say('New', 'Yeni');
+$('new').onclick = () => { change(() => { level = fresh(); selected = -1; Object.assign(view, { x: 0, z: 0 }); }); tell(say('A new level. ↶ brings the old one back.', 'Yeni bölüm. ↶ eskisini geri getirir.')); };
+$('share').textContent = say('Share', 'Paylaş');
+$('share').onclick = async () => {
+  const url = `${location.origin}${location.pathname}#${new URLSearchParams({ level: write(level) })}`;
+  try {
+    if (navigator.share) await navigator.share({ title: level.name, url });
+    else { await navigator.clipboard.writeText(url); tell(say('The link is copied.', 'Bağlantı kopyalandı.')); }
+  } catch (error) { if (error.name !== 'AbortError') tell(say('Sharing does not work here.', 'Paylaşma burada çalışmıyor.')); }
+};
+
+// --- Playing ------------------------------------------------------------------------
+
+$('play').textContent = `▶ ${say('Play', 'Oyna')}`;
+$('back').textContent = `✕ ${say('Edit', 'Düzenle')}`;
+const WRONG = [ // what LevelFile.cpp says
+  ['at least one coin', 'Add at least one coin.', 'En az bir altın koy.'],
+  ['starts inside something', 'The hero 🧍 starts inside something. Move it.', 'Şövalye 🧍 bir şeyin içinde başlıyor. Yerini değiştir.'],
+  ['a flag needs', 'A flag 🚩 needs firm ground, away from enemies.', 'Bayrak 🚩 sağlam yerde ve düşmanlardan uzak olmalı.'],
+  ['a hunter needs', 'A warrior 👹 needs flat, empty ground in all of its red circle.', 'Savaşçının 👹 kırmızı dairesinin içi düz ve boş olmalı.'],
+];
+function stop() {
+  $('game').querySelector('iframe')?.remove();
+  $('game').hidden = true;
+  draw();
+}
+$('play').onclick = () => {
+  stop();
+  const spawn = level.things.find((t) => t.kind === 'spawn');
+  if (ground(level.things, spawn.x, spawn.z) === -Infinity) return tell(say('The hero 🧍 starts in the water. Move it to land.', 'Şövalye 🧍 suda başlıyor. Karaya taşı.'));
+  const args = ['--level-text', write(level), ...new URLSearchParams(location.search).getAll('arg')]; // more of them in tests
+  const frame = document.createElement('iframe');
+  frame.allow = 'autoplay; fullscreen';
+  frame.src = `./#${new URLSearchParams(args.map((arg) => ['arg', arg]))}`;
+  frame.onload = () => frame.contentWindow.focus();
+  $('game').append(frame);
+  $('game').hidden = false;
+};
+$('back').onclick = stop;
+window.addEventListener('message', ({ data, source }) => {
+  if (source !== $('game').querySelector('iframe')?.contentWindow || !data.exitCode) return;
+  stop();
+  const wrong = WRONG.find(([part]) => data.errors.includes(part));
+  tell(wrong ? say(wrong[1], wrong[2]) : `${say('The game cannot play this level.', 'Oyun bu bölümü açamadı.')} ${data.errors}`);
+});
+
+window.addEventListener('resize', draw);
+show();
+</script>
+</body>
+</html>
