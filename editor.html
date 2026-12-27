@@ -36,7 +36,7 @@
 </style>
 </head>
 <body>
-<div class="bar" id="top"><button id="play"></button><button id="undo">↶</button><input id="name" maxlength="24" autocomplete="off"><button id="night"></button><button id="share"></button><button id="new"></button></div>
+<div class="bar" id="top"><button id="play"></button><button id="undo">↶</button><input id="name" maxlength="24" autocomplete="off"><button id="night"></button><button id="share"></button><button id="new"></button><button id="leave">🎮</button></div>
 <div id="middle"><canvas id="map"></canvas><div class="bar" id="edit" hidden></div></div>
 <div class="bar" id="things"></div>
 <div id="tell" hidden></div>
@@ -389,6 +389,8 @@ $('undo').onclick = () => { if (before.length === 0) return; level = JSON.parse(
 $('night').onclick = () => change(() => { level.night = !level.night; });
 $('name').onchange = () => change(() => { level.name = $('name').value; });
 $('name').onkeydown = (event) => { if (event.key === 'Enter') $('name').blur(); };
+$('leave').title = say('To the game', 'Oyuna dön');
+$('leave').onclick = () => location.assign('./');
 $('new').textContent = say('New', 'Yeni');
 $('new').onclick = () => { change(() => { level = fresh(); selected = -1; Object.assign(view, { x: 0, z: 0 }); }); tell(say('A new level. ↶ brings the old one back.', 'Yeni bölüm. ↶ eskisini geri getirir.')); };
 $('share').textContent = say('Share', 'Paylaş');
