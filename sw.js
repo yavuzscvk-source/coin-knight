@@ -1,6 +1,6 @@
 // Made by Tools/web_app.py.
 const PREFIX = 'game:' + self.registration.scope + ':';
-const KEEP = PREFIX + '52981255b78db791';
+const KEEP = PREFIX + 'c2c73c681950237d';
 const FILES = ['./', 'app.webmanifest', 'icon.png'];
 self.addEventListener('install', (event) => event.waitUntil(
   caches.open(KEEP).then((cache) => cache.addAll(FILES.map((file) => new Request(file, { cache: 'reload' }))))
