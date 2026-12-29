@@ -2,4 +2,4 @@
 
 The compiled game, for the web host. Made by `Tools/web_app.py` in TinkerEngine; do not edit here.
 
-Version: develop 10c3e15 (room for a phone's camera).
+Version: develop 9848dc2 (coins with a star, a new icon).
